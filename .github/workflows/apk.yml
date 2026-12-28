@@ -1,0 +1,131 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.7' }
+      - name: Create Android project
+        run: |
+          mkdir -p app/src/main/java/com/aniruddha/pdfeditor
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'com.aniruddha.pdfeditor'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.aniruddha.pdfeditor'
+                  minSdk 29
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <application android:label="PDF Editor"
+                  android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/aniruddha/pdfeditor/MainActivity.java <<'EOF'
+          package com.aniruddha.pdfeditor;
+
+          import android.app.Activity;
+          import android.content.ContentValues;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.MediaStore;
+          import android.util.Base64;
+          import android.webkit.*;
+          import android.widget.Toast;
+          import java.io.OutputStream;
+
+          public class MainActivity extends Activity {
+              private ValueCallback<Uri[]> picker;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  WebView web = new WebView(this);
+                  setContentView(web);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.addJavascriptInterface(this, "Android");
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public void onPageFinished(WebView view, String url) {
+                          view.evaluateJavascript(
+                              "HTMLAnchorElement.prototype.click=function(){var n=this.download;" +
+                              "fetch(this.href).then(r=>r.blob()).then(b=>{var f=new FileReader();" +
+                              "f.onload=()=>Android.save(n,f.result.split(',')[1]);f.readAsDataURL(b);});};", null);
+                      }
+                  });
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                                       FileChooserParams params) {
+                          if (picker != null) picker.onReceiveValue(null);
+                          picker = callback;
+                          Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                          i.addCategory(Intent.CATEGORY_OPENABLE);
+                          i.setType("*/*");
+                          String[] types = params.getAcceptTypes();
+                          if (types.length > 0 && !types[0].isEmpty())
+                              i.putExtra(Intent.EXTRA_MIME_TYPES, String.join(",", types).split(","));
+                          startActivityForResult(i, 1);
+                          return true;
+                      }
+                  });
+                  web.loadUrl("https://chinakundu716-maker.github.io/Aniruddha-kundu/");
+              }
+
+              @Override
+              protected void onActivityResult(int request, int result, Intent data) {
+                  if (request == 1 && picker != null) {
+                      picker.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+                      picker = null;
+                  }
+              }
+
+              @JavascriptInterface
+              public void save(String name, String base64) {
+                  String message = "Saved to Downloads";
+                  try {
+                      ContentValues values = new ContentValues();
+                      values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                      values.put(MediaStore.Downloads.MIME_TYPE, "application/pdf");
+                      Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                      try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                          out.write(Base64.decode(base64, Base64.DEFAULT));
+                      }
+                  } catch (Exception e) {
+                      message = "Could not save the file";
+                  }
+                  final String text = message;
+                  runOnUiThread(() -> Toast.makeText(this, text, Toast.LENGTH_LONG).show());
+              }
+          }
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pdf-editor-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
